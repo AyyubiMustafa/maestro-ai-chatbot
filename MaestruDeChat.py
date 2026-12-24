@@ -245,7 +245,7 @@ def main() -> None:
     saved_key = load_saved_api_key()
 
     with st.sidebar:
-        st.write('✨ Maestro Upgrade: History Search Export Voice Image PDF Persona Memory Share Feedback')
+        st.balloons();st.write('✨ Maestro Upgrade: History Search Export Voice Image PDF Persona Memory Share Feedback')
         st.markdown(f"## ✦ {APP_NAME}")
         st.markdown(f"👤 **{st.session_state.user}**")
         if st.button("➕ New Chat",use_container_width=True,type="primary"):
