@@ -7,6 +7,10 @@ from pathlib import Path
 from typing import Generator
 
 import streamlit as st
+try:
+    from streamlit_cookies_controller import CookieController
+except Exception:
+    CookieController = None
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
@@ -65,7 +69,19 @@ def db():
  c=sqlite3.connect(DB)
  c.execute("CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY,salt TEXT,hash TEXT)")
  c.execute("CREATE TABLE IF NOT EXISTS chats(id INTEGER PRIMARY KEY AUTOINCREMENT,email TEXT,role TEXT,content TEXT,created_at TEXT)")
+ c.execute("CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,email TEXT,created_at TEXT)")
  return c
+def _token_hash(raw): return hashlib.sha256(raw.encode()).hexdigest()
+def make_token(email):
+ raw=secrets.token_urlsafe(32);c=db()
+ c.execute("INSERT INTO sessions VALUES(?,?,?)",(_token_hash(raw),email,datetime.now().isoformat()));c.commit();c.close();return raw
+def user_from_token(raw):
+ if not raw: return None
+ c=db();r=c.execute("SELECT email FROM sessions WHERE token_hash=?",(_token_hash(raw),)).fetchone();c.close()
+ return r[0] if r else None
+def delete_token(raw):
+ if not raw: return
+ c=db();c.execute("DELETE FROM sessions WHERE token_hash=?",(_token_hash(raw),));c.commit();c.close()
 def save_msg(email,role,content):
  c=db();c.execute("INSERT INTO chats(email,role,content,created_at) VALUES(?,?,?,?)",(email,role,content,datetime.now().isoformat()));c.commit();c.close()
 def load_msgs(email):
@@ -233,13 +249,33 @@ def main() -> None:
         initial_sidebar_state="expanded",
     )
     inject_styles()
+    cookies = CookieController(key="maestro_cookies") if CookieController else None
+    if "user" not in st.session_state:
+        token = st.query_params.get("auth")
+        if not token and cookies:
+            try: token = cookies.get("maestro_auth")
+            except Exception: token = None
+        email = user_from_token(token) if token else None
+        if email:
+            st.session_state.user = email
+            st.session_state.auth_token = token
+            st.query_params["auth"] = token
+
+    def start_session(email):
+        token = make_token(email)
+        st.session_state.user = email
+        st.session_state.auth_token = token
+        st.query_params["auth"] = token
+        if cookies:
+            try: cookies.set("maestro_auth", token, max_age=60*60*24*365)
+            except Exception: pass
 
     if "user" not in st.session_state:
         st.title("✦ Maestro AI"); tab1,tab2=st.tabs(["Sign in","Create account"])
         with tab1:
             e=st.text_input("Email",key="le");p=st.text_input("Password",type="password",key="lp")
             if st.button("Sign in"):
-                if login(e,p): st.session_state.user=e.strip().lower();st.rerun()
+                if login(e,p): start_session(e.strip().lower());st.rerun()
                 else: st.error("Wrong email or password")
         with tab2:
             e=st.text_input("Email",key="re");p=st.text_input("Password",type="password",key="rp");p2=st.text_input("Confirm password",type="password",key="rp2")
@@ -247,7 +283,7 @@ def main() -> None:
                 if "@" not in e or "." not in e.split("@")[-1]: st.error("Enter a valid email")
                 elif len(p)<8: st.error("Password minimum 8 characters")
                 elif p!=p2: st.error("Passwords do not match")
-                elif register(e,p): st.success("Account created, sign in")
+                elif register(e,p): start_session(e.strip().lower());st.rerun()
                 else: st.error("Email already registered")
         return
 
@@ -297,6 +333,11 @@ def main() -> None:
         for m in [x for x in st.session_state.get("messages",[]) if x["role"]=="user"][-5:][::-1]:
             st.caption("💬 "+m["content"][:35])
         if st.button("Sign out", use_container_width=True):
+            delete_token(st.session_state.get("auth_token"))
+            if cookies:
+                try: cookies.remove("maestro_auth")
+                except Exception: pass
+            st.query_params.clear()
             st.session_state.clear(); st.rerun()
         st.caption("Settings & Model Controls")
 
