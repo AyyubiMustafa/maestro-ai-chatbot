@@ -1,4 +1,5 @@
 import os
+import time
 import sqlite3
 import hashlib
 import secrets
@@ -253,7 +254,9 @@ def main() -> None:
     if "user" not in st.session_state:
         token = st.query_params.get("auth")
         if not token and cookies:
-            try: token = cookies.get("maestro_auth")
+            try:
+                cookies.getAll()
+                token = cookies.get("maestro_auth")
             except Exception: token = None
         email = user_from_token(token) if token else None
         if email:
@@ -267,7 +270,10 @@ def main() -> None:
         st.session_state.auth_token = token
         st.query_params["auth"] = token
         if cookies:
-            try: cookies.set("maestro_auth", token, max_age=60*60*24*365)
+            try:
+                cookies.set("maestro_auth", token, max_age=60*60*24*365)
+                st.session_state.cookie_saved = True
+                time.sleep(1.5)  # let the cookie component actually write before rerun
             except Exception: pass
 
     if "user" not in st.session_state:
@@ -287,6 +293,11 @@ def main() -> None:
                 else: st.error("Email already registered")
         return
 
+    if cookies and st.session_state.get("auth_token") and not st.session_state.get("cookie_saved"):
+        try:
+            cookies.set("maestro_auth", st.session_state.auth_token, max_age=60*60*24*365)
+            st.session_state.cookie_saved = True
+        except Exception: pass
     if "messages" not in st.session_state:
         st.session_state.messages = load_msgs(st.session_state.user)
     if "pending_prompt" not in st.session_state:
