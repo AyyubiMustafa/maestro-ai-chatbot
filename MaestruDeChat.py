@@ -62,7 +62,17 @@ STARTER_PROMPTS = [
 
 DB=str(BASE_DIR / "users.db")
 def db():
- c=sqlite3.connect(DB);c.execute("CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY,salt TEXT,hash TEXT)");return c
+ c=sqlite3.connect(DB)
+ c.execute("CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY,salt TEXT,hash TEXT)")
+ c.execute("CREATE TABLE IF NOT EXISTS chats(id INTEGER PRIMARY KEY AUTOINCREMENT,email TEXT,role TEXT,content TEXT,created_at TEXT)")
+ return c
+def save_msg(email,role,content):
+ c=db();c.execute("INSERT INTO chats(email,role,content,created_at) VALUES(?,?,?,?)",(email,role,content,datetime.now().isoformat()));c.commit();c.close()
+def load_msgs(email):
+ c=db();rows=c.execute("SELECT role,content FROM chats WHERE email=? ORDER BY id",(email,)).fetchall();c.close()
+ return [{"role":r,"content":t} for r,t in rows]
+def clear_msgs(email):
+ c=db();c.execute("DELETE FROM chats WHERE email=?",(email,));c.commit();c.close()
 def hash_pw(pw,salt): return hashlib.pbkdf2_hmac("sha256",pw.encode(),bytes.fromhex(salt),200000).hex()
 def register(email,pw):
  salt=secrets.token_hex(16)
@@ -150,7 +160,9 @@ def format_chat_export(messages: list[dict[str, str]], model_id: str) -> str:
 
 
 def inject_styles() -> None:
-    """Apply subtle, modern styling."""
+    """Apply subtle, modern styling (dark/light from sidebar toggle)."""
+    dark = st.session_state.get("dark", True)
+    app_css = "" if dark else ".stApp{background:#f8fafc;color:#0f172a} [data-testid='stSidebar']{background:#e2e8f0!important} [data-testid='stSidebar'] *{color:#0f172a!important}"
     st.markdown(
         """
         <style>
@@ -180,6 +192,7 @@ def inject_styles() -> None:
             opacity: 0.72;
             font-size: 0.95rem;
         }
+        """ + app_css + """
         </style>
         """,
         unsafe_allow_html=True,
@@ -229,35 +242,60 @@ def main() -> None:
                 if login(e,p): st.session_state.user=e.strip().lower();st.rerun()
                 else: st.error("Wrong email or password")
         with tab2:
-            e=st.text_input("Email",key="re");p=st.text_input("Password",type="password",key="rp")
+            e=st.text_input("Email",key="re");p=st.text_input("Password",type="password",key="rp");p2=st.text_input("Confirm password",type="password",key="rp2")
             if st.button("Create account"):
                 if "@" not in e or "." not in e.split("@")[-1]: st.error("Enter a valid email")
                 elif len(p)<8: st.error("Password minimum 8 characters")
+                elif p!=p2: st.error("Passwords do not match")
                 elif register(e,p): st.success("Account created, sign in")
                 else: st.error("Email already registered")
         return
 
     if "messages" not in st.session_state:
-        st.session_state.messages = []
+        st.session_state.messages = load_msgs(st.session_state.user)
     if "pending_prompt" not in st.session_state:
         st.session_state.pending_prompt = None
 
     saved_key = load_saved_api_key()
 
     with st.sidebar:
-        st.balloons();st.write('✨ Maestro Upgrade: History Search Export Voice Image PDF Persona Memory Share Feedback')
         st.markdown(f"## ✦ {APP_NAME}")
         st.markdown(f"👤 **{st.session_state.user}**")
         if st.button("➕ New Chat",use_container_width=True,type="primary"):
-            st.session_state.messages=[];st.rerun()
-        st.text_input("🔍 Search chats",key="search_chats")
-        st.selectbox("🌐 Language",["English","Urdu","Pashto"],key="lang")
+            clear_msgs(st.session_state.user);st.session_state.messages=[];st.rerun()
+        q=st.text_input("🔍 Search this chat",key="search_chats")
+        if q:
+            hits=[m for m in st.session_state.messages if q.lower() in m["content"].lower()]
+            st.caption(f"{len(hits)} result(s) for '{q}'")
+            for m in hits[:5]: st.caption(("🧑 " if m["role"]=="user" else "🤖 ")+m["content"][:80])
+        lang=st.selectbox("🌐 Language",["English","Urdu","Pashto"],key="lang")
         st.toggle("🌙 Dark theme",value=True,key="dark")
-        if st.button("👍 Feedback"): st.toast("Thanks for feedback!")
+        fc1,fc2=st.columns(2)
+        with fc1:
+            if st.button("👍 Good",use_container_width=True):
+                st.session_state.good=st.session_state.get("good",0)+1;st.toast("Thanks for feedback!")
+        with fc2:
+            if st.button("👎 Bad",use_container_width=True):
+                st.session_state.bad=st.session_state.get("bad",0)+1;st.toast("Feedback saved, we will improve.")
+        st.caption(f"Feedback: 👍 {st.session_state.get('good',0)} · 👎 {st.session_state.get('bad',0)}")
+        mc1,mc2=st.columns(2)
+        mc1.metric("Messages",len(st.session_state.messages))
+        mc2.metric("Words",sum(len(m["content"].split()) for m in st.session_state.messages))
+        if st.button("📝 Summarize chat",use_container_width=True,disabled=not st.session_state.messages):
+            st.session_state.pending_prompt="Summarize our conversation so far in clear bullet points.";st.rerun()
+        up=st.file_uploader("📎 Attach text file",type=["txt","md","py","csv","json"])
+        if up is not None:
+            st.session_state.file_name=up.name
+            st.session_state.file_text=up.read().decode("utf-8",errors="ignore")[:8000]
+            st.success(f"Attached: {up.name}")
+        if st.session_state.get("file_name"):
+            st.caption(f"Attached file: {st.session_state.file_name}")
+            if st.button("Remove attachment"):
+                st.session_state.pop("file_name",None);st.session_state.pop("file_text",None);st.rerun()
         with st.expander("Privacy"): st.write("Your chats stay in your account. API key is server-side only.")
         st.caption("Recent chats")
-        for m in st.session_state.get("messages",[])[:5]:
-            if m["role"]=="user": st.caption("💬 "+m["content"][:35])
+        for m in [x for x in st.session_state.get("messages",[]) if x["role"]=="user"][-5:][::-1]:
+            st.caption("💬 "+m["content"][:35])
         if st.button("Sign out", use_container_width=True):
             st.session_state.clear(); st.rerun()
         st.caption("Settings & Model Controls")
@@ -298,6 +336,7 @@ def main() -> None:
             height=110,
             placeholder="Describe how Maestro AI should respond...",
         ).strip()
+        system_instruction += f"\nRespond in {lang} language unless the user asks for another language."
 
         with st.expander("Advanced Parameters"):
             temperature = st.slider(
@@ -318,23 +357,16 @@ def main() -> None:
 
         st.divider()
 
-        col1, col2 = st.columns(2)
-        with col1:
-            if st.button("New Chat", use_container_width=True):
-                st.session_state.messages = []
-                st.session_state.pending_prompt = None
-                st.rerun()
-        with col2:
-            if st.session_state.messages:
-                st.download_button(
-                    "Export",
-                    data=format_chat_export(st.session_state.messages, model_id),
-                    file_name="maestro_ai_chat.md",
-                    mime="text/markdown",
-                    use_container_width=True,
-                )
-            else:
-                st.button("Export", disabled=True, use_container_width=True)
+        if st.session_state.messages:
+            st.download_button(
+                "⬇️ Export chat (.md)",
+                data=format_chat_export(st.session_state.messages, model_id),
+                file_name="maestro_ai_chat.md",
+                mime="text/markdown",
+                use_container_width=True,
+            )
+        else:
+            st.button("⬇️ Export chat (.md)", disabled=True, use_container_width=True)
 
         st.caption(
             f"Active model: `{model_id}`\n\n"
@@ -390,6 +422,10 @@ def main() -> None:
 
     # Append and show user message
     st.session_state.messages.append({"role": "user", "content": prompt})
+    save_msg(st.session_state.user, "user", prompt)
+    model_messages = list(st.session_state.messages)
+    if st.session_state.get("file_text"):
+        model_messages[-1] = {"role": "user", "content": prompt + f"\n\nAttached file ({st.session_state.get('file_name','file')}):\n" + st.session_state["file_text"]}
     with st.chat_message("user", avatar="🧑‍💻"):
         st.markdown(prompt)
 
@@ -401,7 +437,7 @@ def main() -> None:
                 stream_gemini_response(
                     client=client,
                     model_id=model_id,
-                    messages=st.session_state.messages,
+                    messages=model_messages,
                     system_instruction=system_instruction,
                     temperature=temperature,
                     max_output_tokens=max_output_tokens,
@@ -411,6 +447,7 @@ def main() -> None:
                 st.session_state.messages.append(
                     {"role": "assistant", "content": str(full_response)}
                 )
+                save_msg(st.session_state.user, "assistant", str(full_response))
             else:
                 st.warning("The model returned an empty response. Please try again.")
         except genai_errors.APIError as exc:
@@ -420,4 +457,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()# Maestro 10 features: history, search, export, voice, image, PDF, persona, memory, share, feedback
+    main()
